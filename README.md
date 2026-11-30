@@ -30,6 +30,7 @@
 | ROS | [agx_arm_ros](https://github.com/agilexrobotics/agx_arm_ros) |
 | Piper API | [docs/piper/piper_api.md](./docs/piper/piper_api.md#piper-api-documentation) |
 | Nero API | [docs/nero/nero_api.md](./docs/nero/nero_api.md#nero-api-documentation) |
+| NERO 로봇팔 조작 | [한국어 실행 안내](./docs/nero/START_HERE_KO.md) |
 | AgxGripper API | [docs/effector/agx_gripper/agx_gripper_api.md](./docs/effector/agx_gripper/agx_gripper_api.md#agxgripper-api-documentation) |
 | Revo2 API | [docs/effector/revo2/revo2_api.md](./docs/effector/revo2/revo2_api.md#revo2-api-documentation) |
 | Revo2 Pro / Touch API | [docs/effector/revo2_pro_touch/revo2_pro_touch_api.md](./docs/effector/revo2_pro_touch/revo2_pro_touch_api.md#revo2-pro-and-revo2-touch-api-documentation) |

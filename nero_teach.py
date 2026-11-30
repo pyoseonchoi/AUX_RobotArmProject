@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import uuid
 
 from pyAgxArm import AgxArmFactory, ArmModel, create_agx_arm_config
+from nero_diagnostics import SessionDiagnostics, diagnose
 from nero_enable import DRIVER_ERROR_FIELDS
 from nero_kinematics import height_floor_mm, height_limit_text, joint_move_trace
 from nero_move_joint import check_before_move, follow_joint_path, motion_feedback, move_joint_target
@@ -29,49 +30,6 @@ DEFAULT_SPEED_PERCENT = 7  # Same default and upper bound as nero_goto.py / nero
 MAX_SPEED_PERCENT = 20
 START_DELAY_S = 3.0  # Time to abort with Ctrl+C before a direct return starts.
 DIAGNOSTIC_ROOT = Path("data/nero_teach_logs")
-
-
-class SessionDiagnostics:
-    """Persist CLI control/entry failures too, not just completed recordings."""
-    def __init__(self):
-        DIAGNOSTIC_ROOT.mkdir(parents=True, exist_ok=True)
-        self.path = DIAGNOSTIC_ROOT / (datetime.now().astimezone().strftime("%Y%m%d_%H%M%S_")
-                                       + uuid.uuid4().hex[:8] + ".jsonl")
-        self.stream = self.path.open("x", encoding="utf-8")
-
-    def event(self, robot, event, **values):
-        row = dict(event=event, time=datetime.now().astimezone().isoformat(), **values)
-        if robot is not None:
-            try:
-                status = robot.get_arm_status()
-                row["status_fresh"] = recent(status)
-                if status is not None:
-                    row["status_age_s"] = feedback_time() - status.timestamp
-                    for name in ("ctrl_mode", "arm_status", "mode_feedback", "motion_status"):
-                        value = getattr(status.msg, name)
-                        row[name] = str(value)
-                        row[name + "_value"] = int(value)
-                drivers = [robot.get_driver_states(i) for i in range(1, 8)]
-                row["driver_feedback_fresh"] = [recent(d) for d in drivers]
-                row["enabled"] = [None if d is None else bool(d.msg.foc_status.driver_enable_status)
-                                  for d in drivers]
-            except Exception as exc:
-                row["snapshot_error"] = str(exc)
-        try:
-            self.stream.write(json.dumps(row, ensure_ascii=False) + "\n")
-            self.stream.flush()
-        except OSError as exc:
-            # Diagnostic disk failures must not block an already-needed exit.
-            print("진단 로그 저장 실패:", exc)
-
-    def close(self):
-        self.stream.close()
-
-
-def _diagnose(robot, event, **values):
-    logger = getattr(robot, "_nero_teach_diagnostics", None)
-    if logger is not None:
-        logger.event(robot, event, **values)
 
 
 def connect_known_nero(channel, profile):
@@ -440,13 +398,13 @@ def restore_control(robot, *, on_sample=None, reader=None, motion_mode=None,
             raise RuntimeError("정지 관찰 중 모터 활성화 상태가 달라져 역할 전환을 중단합니다.")
         expected_enabled = actual_enabled
     # Use only the role packet; do not disable reporting again on the way out.
-    _diagnose(robot, "before_follower_request", expected_motion_mode=motion_mode)
+    diagnose(robot, "before_follower_request", expected_motion_mode=motion_mode)
     handover_at = feedback_time()
     robot._set_leader_follower_config(linkage_config=0xFC)
     time.sleep(0.05)
     _enable_normal_feedback(robot)
     current, _ = wait_for_normal(robot, newer_than=handover_at, timeout=timeout)
-    _diagnose(robot, "after_follower_feedback", expected_motion_mode=motion_mode)
+    diagnose(robot, "after_follower_feedback", expected_motion_mode=motion_mode)
     if joint_error(current, last) > math.radians(1):
         robot.electronic_emergency_stop()
         raise RuntimeError("역할 전환 후 자세가 1도 넘게 달라져 급정지를 요청했습니다.")
@@ -471,7 +429,7 @@ def restore_control(robot, *, on_sample=None, reader=None, motion_mode=None,
         raise RuntimeError("복귀 후 이동 모드가 기존 P/J/L/C 모드와 일치하지 않아 CAN 제어 요청을 중단합니다.")
     if teaching_mit:
         print("교시 종료 후 MIT 중간 상태를 확인했습니다. 관절 정지 확인 후 일반 제어 모드로 복귀를 요청합니다.")
-    _diagnose(robot, "can_control_requested", requested_motion_mode=motion_mode,
+    diagnose(robot, "can_control_requested", requested_motion_mode=motion_mode,
               teaching_mit_handover=teaching_mit)
     sent_at = feedback_time()
     print("이동 모드({}) / 속도 5%로 CAN 제어권을 요청합니다. 이동 목표는 보내지 않습니다.".format(motion_mode))
@@ -565,7 +523,7 @@ def record_hand(robot, directory, metadata, duration=10.0, hz=20):
             "이전 NO_SOLUTION이 남아 있습니다. 교시 모드로 전환하지 않았습니다. "
             "python nero_recover.py --execute로 복구를 시도하고(직선 목표로 표시를 지움), "
             "NORMAL 확인 후 다시 기록하세요.")
-    _diagnose(robot, "record_before_entry", directory=str(Path(directory).resolve()))
+    diagnose(robot, "record_before_entry", directory=str(Path(directory).resolve()))
     reported_mode = robot.get_arm_status().msg.mode_feedback
     initial_mode = int(reported_mode)
     if initial_mode not in (0, 1, 2, 3):
@@ -931,19 +889,19 @@ def main():
             if args.command == "inspect" or not args.execute:
                 print("파일 검토만 완료. 로봇 연결/모드 전환/이동은 하지 않았습니다. 충돌 검사는 수행하지 않습니다.")
                 return 0
-        diagnostics = SessionDiagnostics()
+        diagnostics = SessionDiagnostics(DIAGNOSTIC_ROOT)
         print("실행 진단 로그:", diagnostics.path.resolve())
         diagnostics.event(None, "start", command=args.command, options=vars(args))
         if args.command == "control" and args.firmware is not None:
             robot, firmware, profile = connect_known_nero(args.channel, args.firmware)
         else:
             robot, firmware, profile = connect_nero(args.channel)
-        robot._nero_teach_diagnostics = diagnostics
+        robot._nero_diagnostics = diagnostics
         if str(profile) not in ("v112", "v120", "v121"):
             raise RuntimeError("이 도구는 Nero 펌웨어 1.12 이상의 leader 패킷 형식을 사용합니다.")
         print("펌웨어: {} / SDK: {}. 자동 enable/disable/reset은 하지 않습니다.".format(firmware, profile))
         time.sleep(1)
-        _diagnose(robot, "connected", firmware=firmware, sdk_profile=str(profile))
+        diagnose(robot, "connected", firmware=firmware, sdk_profile=str(profile))
         if args.command == "record":
             directory = args.output or str(Path("data/nero_teach") / (
                 datetime.now().astimezone().strftime("%Y%m%d_%H%M%S_") + uuid.uuid4().hex[:8]))
@@ -983,7 +941,7 @@ def main():
                          return_path=args.return_path, speed_percent=args.speed, min_z_mm=args.min_z_mm,
                          start_delay=START_DELAY_S if args.command == "home" else 0.0,
                          replay_mode=args.replay_mode)
-        _diagnose(robot, "completed")
+        diagnose(robot, "completed")
         return 0
     except (Exception, KeyboardInterrupt) as exc:
         if diagnostics is not None:

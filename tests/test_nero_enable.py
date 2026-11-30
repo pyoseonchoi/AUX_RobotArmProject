@@ -12,7 +12,8 @@ from unittest.mock import patch
 from pyAgxArm import AgxArmFactory, ArmModel, NeroFW, create_agx_arm_config
 from tests.slaves.nero_can_slave import NeroCanSlave
 from nero_enable import DRIVER_ERROR_FIELDS, check_before_enable, main
-from nero_move_joint import check_before_move
+from nero_move_joint import check_before_move, move_one_joint
+from nero_move_linear import move_linear_target
 
 
 def feedback(msg, age=0):
@@ -132,6 +133,29 @@ class VirtualEnableRegressionTests(unittest.TestCase):
                 self.assertEqual(len(check_before_move(robot)), 7)
             time.sleep(0.05)
             self.assertEqual(len(device.host_frames), before)
+            # Losing a motor's enable feedback must still block both motion APIs.
+            with device._state_lock:
+                device._joints_enabled[6] = False
+            deadline = time.monotonic() + 1
+            while robot.get_driver_states(7).msg.foc_status.driver_enable_status:
+                if time.monotonic() > deadline:
+                    self.fail("Disabled motor feedback was not received")
+                time.sleep(0.02)
+            with self.assertRaises(RuntimeError):
+                move_one_joint(robot, 7, 2)
+            with self.assertRaises(RuntimeError):
+                move_linear_target(robot, [0, 0, 0.005, 0, 0, 0])
+            time.sleep(0.05)
+            self.assertEqual(len(device.host_frames), before)
+
+            # Restore the motor for the already-enabled CLI case below.
+            with device._state_lock:
+                device._joints_enabled[6] = True
+            deadline = time.monotonic() + 1
+            while not robot.get_driver_states(7).msg.foc_status.driver_enable_status:
+                if time.monotonic() > deadline:
+                    self.fail("Restored motor feedback was not received")
+                time.sleep(0.02)
             # Re-running enable in this state is read-only and idempotent.
             with contextlib.redirect_stdout(io.StringIO()):
                 with patch("nero_enable.connect_nero", return_value=(robot, "1.12", "v112")):

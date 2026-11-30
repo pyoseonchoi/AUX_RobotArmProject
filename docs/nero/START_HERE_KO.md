@@ -59,7 +59,6 @@ Python 프로그램에서 관절 각도와 손끝 위치를 지정해 Nero를 �
 | `nero_move_to.py` | 현재 좌표 조회 후 목적지의 절대 X/Y/Z(mm)를 입력해 직선 이동 | 좌표로 목적지를 지정할 때 |
 | `nero_goto.py` | 먼 목표까지 관절 동시 이동과 직선 이동을 계획해 실행. 기본은 미리보기 | 수직 자세 등에서 멀리 이동할 때 |
 | `nero_kinematics.py` | 오프라인 FK·IK·직선 경로 계획 | `nero_goto.py`가 사용 |
-| `pyAgxArm/demos/nero/test1.py` | Nero API 호출 예제 모음 | 사용법 참고 |
 | `docs/nero/nero_api.md` | Nero 전체 API, 단위, 반환값 | 함수가 궁금할 때 |
 | `pyAgxArm/api/agx_arm_factory.py` | 설정 생성, 펌웨어별 드라이버 선택 | 구조 이해용 |
 | `pyAgxArm/api/constants.py` | 기종별 관절 이름과 SDK 기본 제한 | 제한 확인용 |
@@ -448,8 +447,6 @@ gripper.move_gripper_m(value=0.01, force=1.0)  # 예: 10mm 벌림 목표
 
 ## 7. 기존 예제를 그대로 실행하기 전에 알 것
 
-- `pyAgxArm/demos/nero/test1.py`의 `firmware_version = NeroFW.DEFAULT`는 현재 장비와 다릅니다. **`NeroFW.V112`로 바꿔야 합니다.** 설정 함수 인자는 저장소의 실제 철자인 **`firmeware_version`**을 사용합니다.
-- `test1.py`의 이동 명령은 대부분 주석이고, 데이터 조회 `while True:` 바로 아래 `break`가 있어 해당 반복문은 즉시 끝납니다. 실행한다고 자동 시험 동작이 나오지 않습니다.
 - `pyAgxArm/demos/detect_nero_series.py`는 모니터링 예제지만, 펌웨어 응답을 기다리는 중에 `robot.enable()`을 호출합니다. 그리퍼 데이터도 기다리므로 그리퍼 피드백이 없으면 표시가 진행되지 않을 수 있습니다. 현재 장비의 7번째 관절을 포함하지 않는 6축 표시 부분도 있습니다. 첫 조회에는 `nero_read_status.py`를 사용하세요.
 - `move_*()`는 보통 모드를 자동 전환하고 명령을 전송한 뒤 반환합니다. 함수가 끝났다고 물리 이동이 끝난 것은 아닙니다.
 - `disable()`은 이동을 안전하게 멈추기 위한 일반 정지 버튼으로 취급하면 안 됩니다. 지지 상태에 따라 팔이 처질 수 있습니다.
