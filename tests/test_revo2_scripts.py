@@ -15,9 +15,11 @@ import pytest
 if sys.version_info < (3, 7):
     pytest.skip("revo2 scripts need asyncio.run (Python 3.7+)", allow_module_level=True)
 
+import revo2_grip
 import revo2_hand
 import revo2_indicators
 import revo2_monitor
+import revo2_move
 import revo2_status
 import revo2_touch
 
@@ -271,6 +273,221 @@ class StatusAndSettingsTests(Revo2ScriptCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(len(scans), 2)
 
+
+
+class MoveTests(Revo2ScriptCase):
+    def test_six_positions_are_sent_and_arrival_is_checked(self):
+        code, out, _ = self.run_main(revo2_move, "--positions", "399", "399", "300", "0", "0", "0")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.hand.writes(), [("set_finger_positions_and_durations", [399, 399, 300, 0, 0, 0],
+                                               [1200] * 6)])
+        self.assertEqual(self.hand.positions[2], 300)
+        self.assertIn("검지: 0 → 300", out)
+        self.assertIn("도착 확인", out)
+
+    def test_single_finger_keeps_the_others(self):
+        code, _, _ = self.run_main(revo2_move, "--finger", "middle", "--position", "500", "--duration-ms", "800")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.hand.writes(), [("set_finger_position_with_millis", FingerId.Middle, 500, 800)])
+        self.assertEqual(self.hand.positions, [399, 399, 0, 500, 0, 0])
+
+    def test_already_there_sends_nothing(self):
+        code, out, _ = self.run_main(revo2_move, "--positions", "399", "399", "0", "0", "0", "5")
+        self.assertEqual(code, 0)
+        self.assertIn("이미 목표", out)
+        self.assertFalse(self.hand.writes())
+
+    def test_timeout_stops_the_moving_fingers(self):
+        self.hand.frozen = True
+        code, _, err = self.run_main(revo2_move, "--finger", "index", "--position", "300", "--timeout", "0.5")
+        self.assertEqual(code, 1)
+        self.assertIn("도달하지 못했습니다", err)
+        self.assertEqual(self.hand.writes("set_finger_speed"), [("set_finger_speed", FingerId.Index, 0)])
+
+    def test_physical_units_are_refused_before_any_command(self):
+        self.hand.unit = FingerUnitMode.Physical
+        code, _, err = self.run_main(revo2_move, "--open")
+        self.assertEqual(code, 1)
+        self.assertIn("정규화", err)
+        self.assertFalse(self.hand.writes())
+
+    def test_position_with_speed(self):
+        code, out, _ = self.run_main(revo2_move, "--finger", "index", "--position", "300", "--speed", "100")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.hand.writes(), [("set_finger_position_with_speed", FingerId.Index, 300, 100)])
+        self.assertIn("이동 속도 100", out)
+
+    def test_several_fingers_with_speed_use_one_six_axis_command(self):
+        code, out, _ = self.run_main(revo2_move, "--finger", "index", "middle", "--position", "500",
+                                     "--speed", "150")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.hand.writes(), [("set_finger_positions_and_speeds", [399, 399, 500, 500, 0, 0],
+                                               [150] * 6)])
+
+    def test_open_only_the_chosen_fingers(self):
+        self.hand.positions[2:4] = [300, 300]
+        self.hand.goals = list(self.hand.positions)
+        code, out, _ = self.run_main(revo2_move, "--open", "--finger", "index")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.hand.writes(), [("set_finger_position_with_millis", FingerId.Index, 0, 1200)])
+        self.assertEqual(self.hand.positions[3], 300)
+
+    def test_bad_arguments_are_rejected(self):
+        for argv in (["--positions", "0", "0", "0", "0", "0", "1001"], ["--positions", "0", "0"],
+                     ["--finger", "index"], ["--open", "--duration-ms", "3000"],
+                     ["--position", "300"],                                             # no --finger
+                     ["--positions", "0", "0", "0", "0", "0", "0", "--finger", "index"],
+                     ["--finger", "index", "--position", "300", "--speed", "100", "--duration-ms", "500"],
+                     ["--finger", "index", "--position", "300", "--seconds", "1"],
+                     ["--finger", "index", "--velocity", "200", "--speed", "100"],
+                     ["--finger", "index", "--velocity", "0"],
+                     ["--velocity", "200"],
+                     ["--finger", "index", "--velocity", "200", "--seconds", "6"]):
+            with self.subTest(argv=argv):
+                code, _, _ = self.run_main(revo2_move, *argv)
+                self.assertEqual(code, 2)
+        self.assertFalse(self.hand.writes())
+
+
+class DriveTests(Revo2ScriptCase):
+    def test_velocity_drive_stops_at_the_end_of_travel(self):
+        self.hand.positions[2] = 900
+        self.hand.goals[2] = 900
+        code, out, _ = self.run_main(revo2_move, "--finger", "index", "--velocity", "500", "--seconds", "3")
+        self.assertEqual(code, 0, out)
+        self.assertIn("굽힘 끝", out)
+        self.assertEqual(self.hand.writes()[0], ("set_finger_speed", FingerId.Index, 500))
+        self.assertEqual(self.hand.writes()[-1], ("set_finger_speed", FingerId.Index, 0))
+
+    def test_current_drive_stops_when_time_is_up(self):
+        code, out, _ = self.run_main(revo2_move, "--finger", "index", "middle", "--current", "-150",
+                                     "--seconds", "0.2")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.hand.writes()[:2], [("set_finger_current", FingerId.Index, -150),
+                                                  ("set_finger_current", FingerId.Middle, -150)])
+        stops = self.hand.writes("set_finger_speed")
+        self.assertIn(("set_finger_speed", FingerId.Index, 0), stops)
+        self.assertIn(("set_finger_speed", FingerId.Middle, 0), stops)
+
+    def test_drive_defaults_to_one_second(self):
+        with patch.object(revo2_move, "drive") as drive:
+            async def fake(hand, args):
+                fake.seconds = args.seconds
+            drive.side_effect = fake
+            code, _, _ = self.run_main(revo2_move, "--finger", "index", "--velocity", "100")
+        self.assertEqual(code, 0)
+        self.assertEqual(fake.seconds, 1.0)
+
+
+class GripTests(Revo2ScriptCase):
+    def setUp(self):
+        super().setUp()
+        self.hand.touch_enabled = revo2_hand.TOUCH_ALL  # Already on: no setup write, no 1 s wait.
+    def test_finger_stopped_by_the_firmware_is_a_contact_not_a_timeout(self):
+        # grip_20261130_215738: fingers went Idle short of the goal with current ~0 and force < 100,
+        # and the old script waited for the 8 s timeout ("실패 또는 중단").
+        self.hand.obstacles = {2: 300}  # Something in front of the index finger.
+        code, out, _ = self.run_main(revo2_grip, "--fingers", "index", "middle", "--close", "600", "--hold", "0",
+                                     "--timeout", "2")
+        self.assertEqual(code, 0, out)
+        self.assertIn("검지     접촉 — 목표 600 전에 멈춤 (다시 밀어도 멈춤), 위치 300", out)
+        self.assertIn(("set_finger_position_with_speed", FingerId.Index, 600, 200), self.hand.calls)
+        self.assertIn("중지     접촉 없음 — 목표 600 도달", out)
+        self.assertIn(("set_finger_position_with_millis", FingerId.Index, 300, revo2_grip.HOLD_MS), self.hand.calls)
+        # Released back to where it started.
+        self.assertEqual(self.hand.writes()[-1], ("set_finger_positions_and_durations", [399, 399, 0, 0, 0, 0],
+                                                  [revo2_grip.RELEASE_MS] * 6))
+        self.assertIn("펴기 완료", out)
+        # Every reading and decision is in the log.
+        files = list(Path(self.temp.name).glob("grip_*.csv"))
+        self.assertEqual(len(files), 1)
+        with files[0].open(encoding="utf-8-sig") as handle:
+            rows = list(csv.DictReader(handle))
+        phases = [r["phase"] for r in rows]
+        for phase in ("start", "ready", "close", "contact", "no_contact", "release", "released"):
+            self.assertIn(phase, phases)
+        events = [r["event"] for r in rows]
+        self.assertIn("index stopped at 300, pushed again", events)
+        self.assertIn("index 목표 600 전에 멈춤 (다시 밀어도 멈춤) at 300", events)
+
+    def test_a_finger_stopped_for_no_reason_goes_on_after_the_recheck(self):
+        self.hand.false_stops = {2: 300}
+        code, out, _ = self.run_main(revo2_grip, "--fingers", "index", "--close", "600", "--hold", "0")
+        self.assertEqual(code, 0, out)
+        self.assertIn("검지     접촉 없음 — 목표 600 도달", out)
+
+    def test_without_recheck_a_stop_is_taken_as_contact(self):
+        self.hand.false_stops = {2: 300}
+        code, out, _ = self.run_main(revo2_grip, "--fingers", "index", "--close", "600", "--hold", "0",
+                                     "--no-recheck")
+        self.assertEqual(code, 0, out)
+        self.assertIn("검지     접촉 — 목표 600 전에 멈춤, 위치 300", out)
+
+    def test_fingertip_force_detects_contact(self):
+        self.hand.obstacles = {2: 300}
+        self.hand.contact_force = 150
+        code, out, _ = self.run_main(revo2_grip, "--fingers", "index", "--hold", "0")
+        self.assertEqual(code, 0, out)
+        self.assertIn("검지     접촉 — 촉각 수직힘 +150", out)
+
+    def test_fingertip_force_below_the_threshold_is_not_a_contact(self):
+        # grip logs up to 22:28: the force rose to 67 while a finger was still closing freely.
+        self.hand.obstacles = {2: 300}
+        self.hand.contact_force = 90
+        code, out, _ = self.run_main(revo2_grip, "--fingers", "index", "--hold", "0")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("촉각 수직힘", out)
+        self.assertIn("목표 700 전에 멈춤", out)
+
+    def test_current_detects_contact_without_touch(self):
+        self.hand.obstacles = {2: 300}
+        self.hand.block_style = "push"
+        code, out, _ = self.run_main(revo2_grip, "--fingers", "index", "--force", "0", "--hold", "0",
+                                     "--no-release")
+        self.assertEqual(code, 0, out)
+        self.assertIn("접촉 — 전류 650", out)
+        self.assertIn("--positions 399 399 0 0 0 0", out)
+        self.assertFalse(self.hand.writes("set_finger_positions_and_durations"))
+
+    def test_thumb_closes_after_the_fingers_by_default(self):
+        self.hand.positions[0] = self.hand.goals[0] = 0
+        self.hand.obstacles = {2: 300}
+        code, out, _ = self.run_main(revo2_grip, "--close", "600", "--hold", "0", "--no-release")
+        self.assertEqual(code, 0, out)
+        self.assertIn("검지 0, 중지 0, 약지 0, 소지 0 → 엄지 굽힘 0", out)
+        writes = self.hand.writes()
+        self.assertEqual(writes[0], ("set_finger_positions_and_speeds", [0, 399, 600, 600, 600, 600], [200] * 6))
+        thumb = writes.index(("set_finger_position_with_speed", FingerId.Thumb, 600, 200))
+        # The held index finger was not sent back toward 600 when the thumb started.
+        self.assertLess(writes.index(("set_finger_position_with_millis", FingerId.Index, 300, revo2_grip.HOLD_MS)),
+                        thumb)
+        self.assertEqual(len(writes), thumb + 1)
+        self.assertEqual(self.hand.positions, [600, 399, 300, 600, 600, 600])
+        self.assertIn("엄지 굽힘  접촉 없음 — 목표 600 도달", out)
+
+    def test_thumb_can_close_with_the_fingers(self):
+        self.hand.positions[0] = self.hand.goals[0] = 0
+        code, out, _ = self.run_main(revo2_grip, "--close", "600", "--hold", "0", "--thumb-with-fingers")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.hand.writes()[0], ("set_finger_positions_and_speeds",
+                                                 [600, 399, 600, 600, 600, 600], [200] * 6))
+        self.assertFalse(self.hand.writes("set_finger_position_with_speed"))
+
+    def test_finger_that_never_moves_is_not_called_a_contact(self):
+        self.hand.frozen = True
+        code, _, err = self.run_main(revo2_grip, "--fingers", "index", "--timeout", "1")
+        self.assertEqual(code, 1)
+        self.assertIn("검지 위치 0 (출발 위치에서 움직이지 않음)", err)
+        self.assertEqual(self.hand.writes()[-1], ("set_finger_speed", FingerId.Index, 0))
+        self.assertFalse(self.hand.writes("set_finger_positions_and_durations"))
+
+    def test_squeeze_current_is_replaced_by_a_position_hold_when_not_released(self):
+        self.hand.obstacles = {2: 300}
+        code, out, _ = self.run_main(revo2_grip, "--fingers", "index", "--squeeze-current", "200", "--hold", "0",
+                                     "--no-release")
+        self.assertEqual(code, 0, out)
+        self.assertIn(("set_finger_current", FingerId.Index, 200), self.hand.calls)
+        self.assertEqual(self.hand.writes()[-1][0], "set_finger_position_with_millis")
 
 
 class SensingAndIndicatorTests(Revo2ScriptCase):
